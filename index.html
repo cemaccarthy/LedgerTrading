@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en-CA">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="LedgerTrading">
+  <meta name="theme-color" content="#0d0e10">
+  <meta name="description" content="LedgerTrading — a professional paper trading terminal.">
+  <title>LedgerTrading</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <div class="brand"><div class="logo-mark"></div><span class="b1">LEDGER</span><span class="b2">TRADING</span></div>
+      <div id="metrics" class="metrics"></div>
+      <div class="top-right">
+        <div id="mktPills" class="pills"></div>
+        <button class="icon-btn" id="btnConvert" title="Convert currency (⌥X)">⇄</button>
+        <button class="icon-btn" id="btnSettings" title="Settings (⌘,)">⚙</button>
+      </div>
+    </header>
+
+    <div id="cmdbar">
+      <span class="prompt">›</span>
+      <input id="cmd" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"
+        placeholder="Symbol or command — AAPL · SHOP.TO · BTC-USD · B 100 AAPL @ 199.50 · CXL ALL · HELP">
+      <span class="cmd-kbd"><kbd>⌘K</kbd></span>
+      <div id="cmdSuggest" class="suggest" hidden></div>
+    </div>
+
+    <main id="workspace">
+      <section class="panel" id="pWatch" tabindex="0">
+        <div class="panel-head tabs" id="wlTabs"></div>
+        <div class="tbl-wrap">
+          <table class="grid watch">
+            <thead><tr><th>Symbol</th><th class="num">Last</th><th class="num">Chg%</th><th class="num">Bid</th><th class="num">Ask</th></tr></thead>
+            <tbody id="wlBody"></tbody>
+          </table>
+        </div>
+      </section>
+      <div class="split v" data-split="left"></div>
+      <section class="panel" id="pChart">
+        <div class="panel-head">
+          <div id="chartTitle" class="chart-title"></div>
+          <div class="grow"></div>
+          <div class="seg mini" id="chartIv"><button data-iv="1m">1m</button><button data-iv="5m">5m</button><button data-iv="15m">15m</button><button data-iv="1h">1H</button><button data-iv="1D">1D</button></div>
+          <div class="seg mini" id="chartType"><button data-ct="candle" title="Candles">▮▯</button><button data-ct="line" title="Line">╱</button></div>
+        </div>
+        <canvas id="chartCanvas"></canvas>
+      </section>
+      <div class="split v" data-split="right"></div>
+      <section class="panel col" id="pRight">
+        <div id="quoteBox" class="quote-box"></div>
+        <div id="ticket" class="ticket"></div>
+      </section>
+    </main>
+
+    <div class="split h" data-split="bottom"></div>
+    <section class="panel" id="pBottom">
+      <div class="panel-head tabs"><div id="bTabs" class="btabs"></div><div class="grow"></div><div id="bTools" class="btools"></div></div>
+      <div class="tbl-wrap" id="bBody"></div>
+    </section>
+
+    <footer id="statusbar"></footer>
+  </div>
+  <div id="modalRoot"></div>
+  <div id="toasts"></div>
+  <noscript>LedgerTrading needs JavaScript.</noscript>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
