@@ -2,14 +2,14 @@
 import { $, bus, store, debounce, throttle, fmt, esc, VERSION, BASE_CCY } from "./core.js";
 import { instrument, CATALOGUE } from "./markets.js";
 import { createEngine, newAccount } from "./engine.js";
-import { startData, getQuote, rateToCad, setPriorities, history, barsBetween, RATE_PAIRS, pokeQuote, updateQuote } from "./data.js";
+import { startData, getQuote, rateToCad, setPriorities, history, barsBetween, RATE_PAIRS, pokeQuote, updateQuote, getDividends, wantDividends } from "./data.js";
 import { github } from "./github.js";
 import { applyTheme } from "./themes.js";
 import { configureSound, unlockAudio, play } from "./sound.js";
 import { app, mergeSettings } from "./ctx.js";
 import { toast } from "./kit.js";
 import { mountTicket, setTicketSymbol, renderQuote, update as updateTicket, syncTicket } from "./ticket.js";
-import { mountUI, renderTop, renderPills, renderStatus, renderWatch, watchQuote, renderBlotter, renderTabs, loadChart, chartLive, chartLines, renderChartHead, chartTheme, fillsCsv } from "./ui.js";
+import { mountUI, renderTop, renderPills, renderStatus, renderWatch, watchQuote, renderBlotter, renderTabs, loadChart, chartLive, chartLines, renderChartHead, chartTheme, fillsCsv, dividendsCsv } from "./ui.js";
 import { mountCommand } from "./command.js";
 import { openOnboarding, resolveConflict } from "./dialogs.js";
 
@@ -26,7 +26,8 @@ unlockAudio();
 const engine = createEngine({
   getQuote, rateToCad,
   fees: () => app.settings.fees,
-  prefs: () => ({ autoConvert: app.settings.autoConvert }),
+  prefs: () => ({ autoConvert: app.settings.autoConvert, drip: app.settings.drip }),
+  getDividends,
 });
 app.engine = engine;
 
@@ -58,13 +59,16 @@ ${posRows.length ? "| Symbol | Qty | Avg cost | Last | Unrealized |\n|---|---:|-
 ## Cash
 ${Object.entries(S.cash).map(([c, v]) => `- ${c}: ${fmt.num(v)}`).join("\n")}
 
-Files: \`account.json\` (full account), \`settings.json\` (preferences, no keys), \`fills.csv\` (every trade).
+Dividends received (net, CAD): ${fmt.num(M.dividendsCad)}
+
+Files: \`account.json\` (full account), \`settings.json\` (preferences, no keys), \`fills.csv\` (every trade), \`dividends.csv\` (every dividend).
 `;
   const settings = { ...app.settings };
   return {
     "account.json": JSON.stringify(S, null, 1),
     "settings.json": JSON.stringify(settings, null, 2),
     "fills.csv": fillsCsv(),
+    "dividends.csv": dividendsCsv(),
     "README.md": readme,
   };
 }
@@ -73,7 +77,8 @@ async function pushGithub() {
   if (!github.ready()) return;
   const S = engine.state;
   const lastFill = S.fills[S.fills.length - 1];
-  const msg = lastWhy === "fill" && lastFill ? `${lastFill.side === "buy" ? "Bought" : "Sold"} ${fmt.qty(lastFill.qty)} ${lastFill.sym} @ ${lastFill.price}` : `LedgerTrading: ${lastWhy}`;
+  const lastDiv = (S.divs || []).filter(d => d.status === "paid").sort((a, b) => b.paid - a.paid)[0];
+  const msg = lastWhy === "dividend" && lastDiv ? `Dividend ${lastDiv.sym} ${lastDiv.net} ${lastDiv.ccy}` : lastWhy === "fill" && lastFill ? `${lastFill.side === "buy" ? "Bought" : "Sold"} ${fmt.qty(lastFill.qty)} ${lastFill.sym} @ ${lastFill.price}` : `LedgerTrading: ${lastWhy}`;
   await github.push(repoFiles(), msg, { onConflict: resolveConflict });
 }
 
@@ -82,7 +87,7 @@ const rerender = throttle(() => { renderTop(); renderTabs(); renderBlotter(); re
 engine.on((type, d) => {
   if (type === "change") {
     if (d !== "load" && d !== "day") lastWhy = d;
-    saveLocal(); if (["place", "fill", "cancel", "convert", "reset", "modify", "alert", "accrue", "expire", "reject", "liquidation", "catchup"].includes(d)) pushSoon();
+    saveLocal(); if (["place", "fill", "cancel", "convert", "reset", "modify", "alert", "accrue", "expire", "reject", "liquidation", "catchup", "dividend"].includes(d)) pushSoon();
     if (d === "reset" || d === "load") { refreshPriorities(); syncTicket(); }
     rerender();
     return;
@@ -104,6 +109,14 @@ engine.on((type, d) => {
     case "reject": break; // shown by the caller
     case "alert": toast(`${esc(d.sym)} ${d.op === ">" ? "rose to" : "fell to"} ${fmt.num(d.hit, 2, 6)} (alert ${d.price})`, { kind: "warn", title: "Price alert", sound: "alert", ms: 10000 }); break;
     case "margin-call": toast(`Equity is below the maintenance requirement by ${fmt.money(d.deficit)}. Reduce positions or positions will be sold automatically.`, { kind: "err", title: "MARGIN CALL", sound: "margin", ms: 15000 }); break;
+    case "dividend": {
+      const v = d.div;
+      if (d.stage === "pending") toast(`${esc(v.sym)} went ex-dividend: ${fmt.qty(Math.abs(v.qty))} × ${v.perShare} ${v.ccy}${v.short ? " (owed on your short)" : ""}. ${v.short ? "Charged" : "Paid"} ${v.pay}.`, { kind: "info", title: "Dividend pending", ms: 6000 });
+      else toast(v.short ? `${esc(v.sym)} dividend charged on short: <span class="down">${fmt.num(-v.net)} ${v.ccy}</span>`
+        : `${esc(v.sym)} ${fmt.qty(v.qty)} × ${v.perShare} = ${fmt.num(v.gross)} ${v.ccy}${v.wht ? `, withholding ${fmt.num(v.wht)}` : ""} · net <b class="up">${fmt.num(v.net)} ${v.ccy}</b>${typeof v.drip === "number" ? ` · reinvested in ${v.drip} share${v.drip > 1 ? "s" : ""}` : ""}`,
+        { kind: v.short ? "sell" : "ok", title: v.short ? "Dividend charged" : "Dividend received", sound: v.short ? "cancel" : "dividend", ms: 8000 });
+      break;
+    }
     case "margin-ok": toast("Margin call resolved", { kind: "ok" }); break;
     case "liquidation": toast(`Forced sale of ${esc(d.sym)} to meet margin`, { kind: "err", title: "Liquidation", sound: "margin", ms: 12000 }); break;
   }
@@ -128,6 +141,10 @@ function refreshPriorities() {
   for (const a of S.alerts) if (a.active) set(a.sym, 2);
   set(app.symbol, 3);
   setPriorities(p);
+  // Dividend data for stocks you hold, or traded in the last 90 days, plus the one on screen.
+  const recent = Date.now() - 90 * 86400000;
+  const divSyms = new Set([...Object.keys(S.pos), ...S.fills.filter(f => f.ts > recent).map(f => f.sym), app.symbol]);
+  wantDividends([...divSyms].filter(s => instrument(s)?.type === "stock"));
 }
 app.refreshPriorities = refreshPriorities;
 
@@ -141,6 +158,7 @@ bus.on("quote", q => {
 });
 const rerenderLight = throttle(() => { renderTop(); renderBlotter(); }, 500);
 bus.on("rates", rerenderLight);
+bus.on("dividends", sym => { engine.dividends(); if (sym === app.symbol) renderQuote(); rerenderLight(); });
 
 // ---------- GitHub start-up ----------
 async function loadFromGithub() {

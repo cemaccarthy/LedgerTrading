@@ -188,9 +188,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .tk-quick button:hover, .tk-nudge button:hover { color: var(--text); border-color: var(--line2); }
 .tk-nudge { margin-top: 4px; }
 .px-input { position: relative; display: flex; gap: 4px; align-items: center; }
-.px-input input { padding-right: 42px; }
+.px-input input:not([type=checkbox]) { padding-right: 42px; }
 .px-ccy { position: absolute; right: 8px; font: 10px var(--mono); color: var(--text3); pointer-events: none; }
-.px-input .seg { flex: none; } .px-input:has(.seg) input { padding-right: 8px; }
+.px-input .seg { flex: none; } .px-input:has(.seg) input:not([type=checkbox]) { padding-right: 8px; }
 .tk-attach { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line); }
 .tk-attach-row { display: grid; grid-template-columns: 105px 1fr; align-items: center; gap: 6px; }
 .tk-attach-row .chk { font-size: 11px; }

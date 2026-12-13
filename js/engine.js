@@ -24,6 +24,8 @@ export const DEFAULT_FEES = {
   marginRate: 9.0,          // annual % on negative cash balances
   borrowRate: 0.5,          // annual % on short positions (general collateral)
   borrowOverrides: {},      // per-symbol annual borrow rate, e.g. { GME: 25 }
+  // Dividend tax withheld at source for a Canadian resident (before any treaty refund).
+  whtPct: { US: 15, TSX: 0, LSE: 0, XETRA: 26.375, EPA: 25, AMS: 15 },
 };
 
 export const MARGIN = {
@@ -47,12 +49,12 @@ export function newAccount({ cash = 100000, type = "margin", now = Date.now() } 
     cash: { [BASE_CCY]: cash },
     pos: {}, orders: [], fills: [],
     ledger: [{ id: uid("l"), ts: now, kind: "deposit", ccy: BASE_CCY, amount: cash, note: "Opening balance" }],
-    alerts: [], seq: 1000,
+    alerts: [], seq: 1000, divs: [],
     accruedThrough: z.ymd, dayStart: { ymd: z.ymd, equity: cash }, lastSeen: now, marginCall: null,
   };
 }
 
-export function createEngine({ getQuote, rateToCad, now = () => Date.now(), fees = () => DEFAULT_FEES, prefs = () => ({ autoConvert: "auto" }) }) {
+export function createEngine({ getQuote, rateToCad, now = () => Date.now(), fees = () => DEFAULT_FEES, prefs = () => ({ autoConvert: "auto" }), getDividends = () => null }) {
   let S = newAccount({ now: now() });
   const listeners = new Set();
   const emit = (type, data) => { for (const fn of listeners) { try { fn(type, data); } catch (e) { console.error(e); } } };
@@ -136,8 +138,9 @@ export function createEngine({ getQuote, rateToCad, now = () => Date.now(), fees
     const feesPaid = S.fills.reduce((a, f) => a + (f.feeCad || 0), 0);
     const carry = S.ledger.filter(l => l.kind === "interest" || l.kind === "borrow" || l.kind === "convert-fee")
       .reduce((a, l) => a + l.amount * (rate(l.ccy) || 0), 0);
+    const dividendsCad = (S.divs || []).filter(d => d.status === "paid").reduce((a, d) => a + d.net * (rate(d.ccy) || 0), 0);
     return {
-      cashCad, longMv, shortMv, equity, initReq, maintReq, excess, buyingPower, reserved,
+      dividendsCad, cashCad, longMv, shortMv, equity, initReq, maintReq, excess, buyingPower, reserved,
       maintExcess: equity - maintReq, unrealizedCad: unrealCad, realizedCad: realized, feesCad: feesPaid, carryCad: carry,
       dayPnl, dayPct: S.dayStart?.equity ? dayPnl / S.dayStart.equity * 100 : 0,
       totalPnl: equity - S.startCash, totalPct: S.startCash ? (equity - S.startCash) / S.startCash * 100 : 0,
@@ -613,6 +616,7 @@ export function createEngine({ getQuote, rateToCad, now = () => Date.now(), fees
     const syms = new Set(S.orders.filter(o => LIVE.has(o.status)).map(o => o.sym));
     for (const s of syms) process(s, t);
     accrue(t);
+    if (t - lastDivCheck > 30000) { lastDivCheck = t; dividends(t); }
     rollDay(t);
     marginCheck(t);
     S.lastSeen = t;
@@ -758,8 +762,97 @@ export function createEngine({ getQuote, rateToCad, now = () => Date.now(), fees
     return null;
   }
 
+  // ---------- dividends ----------
+  // You get a dividend if you held the stock at the start of the ex-dividend date (that is, you
+  // owned it at the previous close). Long positions are paid on the payment date, minus foreign
+  // withholding tax; short positions are charged the full dividend. Optional reinvestment buys
+  // whole shares with the net payment, commission-free, at the ask.
+  let lastDivCheck = 0;
+  function qtyAt(sym, t) {
+    let q = 0;
+    for (const f of S.fills) if (f.sym === sym && f.ts < t) q += f.side === "buy" ? f.qty : -f.qty;
+    return round(q, 8);
+  }
+  function dividendSymbols() {
+    const set = new Set(Object.keys(S.pos));
+    for (const f of S.fills) set.add(f.sym);
+    return [...set].filter(s => instrument(s)?.type === "stock");
+  }
+  function dividends(t = now()) {
+    S.divs ||= [];
+    const F = fees();
+    let did = false;
+    for (const sym of dividendSymbols()) {
+      const events = getDividends(sym);
+      if (!events?.length) continue;
+      const inst = instrument(sym), mk = MARKETS[inst.market];
+      const today = zoned(t, mk.tz).ymd;
+      for (const ev of events) {
+        if (!ev.ex || !(ev.amount > 0) || ev.ex > today) continue;
+        const cutoff = zonedToUtc(ev.ex, 0, mk.tz);
+        if (cutoff <= S.created) continue;
+        const key = `${sym}|${ev.ex}`;
+        if (S.divs.some(d => d.key === key)) continue;
+        const qty = qtyAt(sym, cutoff);
+        if (!qty) continue;
+        const short = qty < 0;
+        const gross = round(Math.abs(qty) * ev.amount, 2);
+        const whtPct = short ? 0 : (F.whtPct?.[inst.market] ?? 0);
+        const wht = round(gross * whtPct / 100, 2);
+        const d = {
+          id: uid("d"), key, sym, ex: ev.ex, pay: ev.pay && ev.pay >= ev.ex ? ev.pay : ev.ex, perShare: ev.amount, qty, ccy: inst.ccy,
+          gross, whtPct, wht, net: round(short ? -gross : gross - wht, 2), short, status: "pending", recorded: t,
+        };
+        S.divs.push(d); did = true;
+        if (d.pay > today) emit("dividend", { div: d, stage: "pending" });
+      }
+    }
+    for (const d of S.divs) {
+      if (d.status !== "pending") continue;
+      const inst = instrument(d.sym), mk = MARKETS[inst.market];
+      if (d.pay > zoned(t, mk.tz).ymd) continue;
+      payDividend(d, t); did = true;
+    }
+    if (did) changed("dividend");
+  }
+  function payDividend(d, t) {
+    d.status = "paid"; d.paid = t;
+    if (d.short) {
+      addCash(d.ccy, -d.gross);
+      S.ledger.push({ id: uid("l"), ts: t, kind: "dividend-short", ccy: d.ccy, amount: -d.gross, note: `${d.sym} dividend owed on short ${Math.abs(d.qty)} × ${d.perShare} (ex ${d.ex})` });
+    } else {
+      addCash(d.ccy, d.gross);
+      S.ledger.push({ id: uid("l"), ts: t, kind: "dividend", ccy: d.ccy, amount: d.gross, note: `${d.sym} dividend ${d.qty} × ${d.perShare} (ex ${d.ex})` });
+      if (d.wht) {
+        addCash(d.ccy, -d.wht);
+        S.ledger.push({ id: uid("l"), ts: t, kind: "withholding", ccy: d.ccy, amount: -d.wht, note: `${d.sym} withholding tax ${d.whtPct}%` });
+      }
+      if (prefs().drip) reinvest(d, t);
+    }
+    emit("dividend", { div: d, stage: "paid" });
+  }
+  function reinvest(d, t) {
+    const q = getQuote(d.sym);
+    const px = q && isNum(q.ask) && q.ask > 0 ? q.ask : q?.last;
+    if (!isNum(px) || px <= 0) { d.drip = "no price"; return; }
+    const shares = Math.floor(d.net / px);
+    if (shares < 1) { d.drip = "under one share"; return; }
+    const p = S.pos[d.sym] || (S.pos[d.sym] = { sym: d.sym, qty: 0, avg: 0, realized: 0, opened: t });
+    p.avg = (p.qty * p.avg + shares * px) / (p.qty + shares);
+    p.qty = round(p.qty + shares, 8);
+    addCash(d.ccy, -shares * px);
+    const r = rate(d.ccy);
+    S.fills.push({
+      id: uid("f"), oid: "DRIP", sym: d.sym, side: "buy", qty: shares, price: px, ccy: d.ccy, ts: t + 1,
+      commission: 0, reg: 0, tax: 0, feeCcy: d.ccy, fee: 0, feeCad: 0, rate: r, valueCad: round(shares * px * r, 2),
+      realized: 0, realizedCad: 0, type: "drip", catchup: false, liq: false,
+    });
+    d.drip = shares;
+  }
+
   return {
     get state() { return S; },
+    dividends, qtyAt,
     load(state) { S = state; emit("change", "load"); },
     reset(opts) { S = newAccount({ ...opts, now: now() }); changed("reset"); },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },

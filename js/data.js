@@ -5,6 +5,7 @@
 //   Finnhub            US stocks live over WebSocket; quotes over REST (60 calls/min); currency pairs (OANDA).
 //   Twelve Data        price history for stocks and currency pairs; quote fallback (8 calls/min, 800/day).
 //   Frankfurter (ECB)  daily reference exchange rates, used only to value balances until a live rate arrives.
+//   Alpha Vantage      dividend history and upcoming dividends (25 calls/day), refreshed every few days per stock.
 // Non-US exchanges are treated as delayed (about 15 minutes) on free plans.
 
 import { instrument, MARKETS, session } from "./markets.js";
@@ -14,6 +15,7 @@ import { bus, store, isNum, round, BASE_CCY, CURRENCIES } from "./core.js";
 export const keys = {
   get finnhub() { return store.get("key.finnhub", ""); },
   get twelve() { return store.get("key.twelve", ""); },
+  get alpha() { return store.get("key.alpha", ""); },
   set(name, v) { store.set("key." + name, (v || "").trim()); bus.emit("keys", name); },
 };
 
@@ -67,6 +69,7 @@ export const feeds = {
   finnhub: { state: "nokey", info: "" },
   twelve: { state: "nokey", info: "" },
   rates: { state: "idle", info: "" },
+  alpha: { state: "nokey", info: "" },
 };
 function setFeed(name, state, info = "") {
   const f = feeds[name];
@@ -413,13 +416,68 @@ function seedRef(sym) {
   updateQuote(sym, { last: b / c, ref: true, ts: Date.now() }, "ECB reference");
 }
 
+// ---------- dividends (Alpha Vantage) ----------
+const AV_SUFFIX = { US: "", TSX: ".TRT", LSE: ".LON", XETRA: ".DEX", EPA: ".PAR", AMS: ".AMS" };
+const DIV_FRESH = 3 * 86400000, DIV_RETRY = 86400000, AV_DAILY = 24;
+let divCache = store.get("divcache", {});
+const divWanted = new Set();
+const avDayKey = () => "credits.alpha." + new Date().toISOString().slice(0, 10);
+export const alphaUsed = () => store.get(avDayKey(), 0);
+
+/** Known dividends for a stock, newest first: [{ ex, pay, amount }] in the stock's currency. */
+export const getDividends = sym => divCache[sym]?.events || null;
+export const dividendInfo = sym => divCache[sym] || null;
+/** Ask for dividend data for these symbols; fetched in the background within the daily limit. */
+export function wantDividends(syms) {
+  for (const s of syms) {
+    const c = divCache[s];
+    if (!c || Date.now() - c.t > (c.err ? DIV_RETRY : DIV_FRESH)) divWanted.add(s);
+  }
+}
+const avSymbol = inst => (inst.market === "US" ? inst.root.replace(".", "-") : inst.root + AV_SUFFIX[inst.market]);
+async function fetchDividends(sym) {
+  const inst = instrument(sym);
+  store.set(avDayKey(), alphaUsed() + 1);
+  const d = await getJSON(`https://www.alphavantage.co/query?function=DIVIDENDS&symbol=${encodeURIComponent(avSymbol(inst))}&apikey=${encodeURIComponent(keys.alpha)}`);
+  if (d.Information || d.Note) {
+    // Daily limit reached (or key problem): stop until tomorrow.
+    store.set(avDayKey(), AV_DAILY);
+    setFeed("alpha", "down", (d.Information || d.Note).slice(0, 90));
+    return;
+  }
+  if (d["Error Message"] || !Array.isArray(d.data)) {
+    divCache[sym] = { t: Date.now(), events: [], err: d["Error Message"] ? "not covered" : "no data" };
+  } else {
+    const k = inst.pence ? 0.01 : 1; // London amounts are in pence, like London prices
+    const ok = v => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
+    const cutoff = new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 10);
+    const events = d.data.map(r => ({ ex: r.ex_dividend_date, pay: ok(r.payment_date) ? r.payment_date : null, amount: parseFloat(r.amount) * k }))
+      .filter(e => ok(e.ex) && e.amount > 0 && e.ex >= cutoff).sort((a, b) => (a.ex < b.ex ? 1 : -1));
+    divCache[sym] = { t: Date.now(), events };
+  }
+  store.set("divcache", divCache);
+  setFeed("alpha", "live");
+  bus.emit("dividends", sym);
+}
+function startDividends() {
+  if (keys.alpha) setFeed("alpha", "idle");
+  setInterval(async () => {
+    if (!keys.alpha || !divWanted.size || alphaUsed() >= AV_DAILY || !navigator.onLine) return;
+    const sym = divWanted.values().next().value;
+    divWanted.delete(sym);
+    try { await fetchDividends(sym); }
+    catch (e) { setFeed("alpha", e.status === 401 ? "error" : "down", e.message); divCache[sym] = { t: Date.now(), events: divCache[sym]?.events || [], err: e.message }; }
+  }, 15000);
+}
+
 // ---------- start ----------
 export function startData() {
   fhPoll.start();
   twelvePoll.start();
   loadRefRates();
   setInterval(loadRefRates, 6 * 3600000);
-  bus.on("keys", () => { finnhub.connect(); fhNoData.clear(); store.set("fh.nodata", []); setFeed("twelve", keys.twelve ? "live" : "nokey"); });
+  startDividends();
+  bus.on("keys", () => { finnhub.connect(); fhNoData.clear(); store.set("fh.nodata", []); setFeed("twelve", keys.twelve ? "live" : "nokey"); setFeed("alpha", keys.alpha ? "idle" : "nokey"); });
   if (keys.twelve) setFeed("twelve", "live");
   // Reconnect when the iPad wakes the app.
   document.addEventListener("visibilitychange", () => {

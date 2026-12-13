@@ -1,7 +1,7 @@
 // LedgerTrading — workspace panels: top bar, watchlist, chart, blotter tabs, status bar.
 import { $, $$, esc, fmt, isNum, priceDecimals, store, bus, throttle, VERSION, BASE_CCY, CCY_SIGN } from "./core.js";
 import { instrument, MARKETS, session, nextOpen, zoned } from "./markets.js";
-import { getQuote, rateToCad, rateSource, feeds, history, INTERVAL_MS, credits } from "./data.js";
+import { getQuote, rateToCad, rateSource, feeds, history, INTERVAL_MS, credits, dividendInfo, alphaUsed, keys } from "./data.js";
 import { ORDER_TYPES } from "./engine.js";
 import { github } from "./github.js";
 import { createChart } from "./chart.js";
@@ -12,7 +12,7 @@ import { openConvert, openAlert, openModify, openSettings, openWatchlistAdd } fr
 import { play } from "./sound.js";
 
 export const TABS = [
-  ["positions", "Positions"], ["orders", "Orders"], ["trades", "Trades"], ["balances", "Balances"], ["activity", "Activity"], ["alerts", "Alerts"],
+  ["positions", "Positions"], ["orders", "Orders"], ["trades", "Trades"], ["balances", "Balances"], ["dividends", "Dividends"], ["activity", "Activity"], ["alerts", "Alerts"],
 ];
 let tab = store.get("ui.tab", "positions");
 let ordersFilter = "open";
@@ -225,13 +225,13 @@ export function chartLines() {
 // ---------- blotter ----------
 export function renderTabs() {
   const S = app.engine.state;
-  const counts = { orders: app.engine.openOrders().length, positions: Object.keys(S.pos).length, alerts: S.alerts.filter(a => a.active).length };
+  const counts = { orders: app.engine.openOrders().length, positions: Object.keys(S.pos).length, alerts: S.alerts.filter(a => a.active).length, dividends: (S.divs || []).filter(d => d.status === "pending").length };
   $("#bTabs").innerHTML = TABS.map(([k, v], i) => `<button data-tab="${k}" class="${k === tab ? "on" : ""}" title="⌘${i + 1}">${v}${counts[k] ? `<span class="cnt">${counts[k]}</span>` : ""}</button>`).join("");
 }
 export function setTab(t) { tab = t; store.set("ui.tab", t); renderTabs(); renderBlotter(); }
 export const renderBlotter = throttle(() => {
   const el = $("#bBody");
-  const fn = { positions: positionsHtml, orders: ordersHtml, trades: tradesHtml, balances: balancesHtml, activity: activityHtml, alerts: alertsHtml }[tab];
+  const fn = { positions: positionsHtml, orders: ordersHtml, trades: tradesHtml, balances: balancesHtml, dividends: dividendsHtml, activity: activityHtml, alerts: alertsHtml }[tab];
   const scroll = el.scrollTop;
   el.innerHTML = fn ? fn() : "";
   el.scrollTop = scroll;
@@ -245,6 +245,7 @@ function toolsHtml() {
   if (tab === "balances") return `<button class="btn sm" data-act="convert">Convert currency <kbd>⌥X</kbd></button>`;
   if (tab === "alerts") return `<button class="btn sm" data-act="alert">New alert <kbd>⌥A</kbd></button>`;
   if (tab === "trades") return `<button class="btn sm" data-act="export">Export CSV</button>`;
+  if (tab === "dividends") return `<span class="dim">Reinvest: <b>${app.settings.drip ? "on" : "off"}</b></span><button class="btn sm" data-act="export-divs">Export CSV</button>`;
   return "";
 }
 
@@ -261,6 +262,7 @@ function positionsHtml() {
     const u = isNum(last) ? (last - p.avg) * p.qty : null;
     const uPct = isNum(last) ? (last - p.avg) / p.avg * 100 * Math.sign(p.qty) : null;
     const day = isNum(q?.chg) ? q.chg * p.qty : null;
+    const divs = (S.divs || []).filter(d => d.sym === p.sym && d.status === "paid").reduce((a, d) => a + d.net, 0);
     return `<tr data-sym="${esc(p.sym)}"><td class="sym"><b>${esc(p.sym)}</b><small>${esc(inst.name)}</small></td>
       <td>${MARKETS[inst.market].short}</td>
       <td class="num ${p.qty < 0 ? "down" : ""}">${fmt.qty(p.qty)}${p.qty < 0 ? ' <span class="tag sm">SHORT</span>' : ""}</td>
@@ -268,12 +270,13 @@ function positionsHtml() {
       <td class="num">${fmt.num(mv)} <span class="dim">${inst.ccy}</span></td><td class="num">${fmt.num(mvCad)}</td>
       <td class="num ${pnCls(u)}">${fmt.signed(u)}</td><td class="num ${pnCls(uPct)}">${fmt.pct(uPct)}</td>
       <td class="num ${pnCls(day)}">${fmt.signed(day)}</td><td class="num ${pnCls(p.realized)}">${fmt.signed(p.realized)}</td>
+      <td class="num ${pnCls(divs)}">${divs ? fmt.signed(divs) : ""}</td>
       <td class="num">${isNum(mvCad) && M.equity ? fmt.num(Math.abs(mvCad) / M.equity * 100, 1) + "%" : "—"}</td>
       <td class="act"><button class="btn xs" data-act="close" data-sym="${esc(p.sym)}">Close</button><button class="btn xs ghost" data-act="exit" data-sym="${esc(p.sym)}" title="Prepare an exit order">Exit…</button></td></tr>`;
   });
-  return `<table class="grid">${th([["Symbol"], ["Mkt"], ["Qty", "num"], ["Avg cost", "num"], ["Last", "num"], ["Mkt value", "num"], ["Value CAD", "num"], ["Unrl P&L", "num"], ["Unrl %", "num"], ["Day P&L", "num"], ["Realized", "num"], ["% NLV", "num"], [""]])}
-    <tbody>${rows.join("") || empty(13, "No open positions.")}</tbody>
-    ${rows.length ? `<tfoot><tr><td colspan="6">Total (CAD)</td><td class="num">${fmt.num(M.longMv - M.shortMv)}</td><td class="num ${pnCls(M.unrealizedCad)}">${fmt.signed(M.unrealizedCad)}</td><td colspan="5"></td></tr></tfoot>` : ""}</table>`;
+  return `<table class="grid">${th([["Symbol"], ["Mkt"], ["Qty", "num"], ["Avg cost", "num"], ["Last", "num"], ["Mkt value", "num"], ["Value CAD", "num"], ["Unrl P&L", "num"], ["Unrl %", "num"], ["Day P&L", "num"], ["Realized", "num"], ["Divs", "num"], ["% NLV", "num"], [""]])}
+    <tbody>${rows.join("") || empty(14, "No open positions.")}</tbody>
+    ${rows.length ? `<tfoot><tr><td colspan="6">Total (CAD)</td><td class="num">${fmt.num(M.longMv - M.shortMv)}</td><td class="num ${pnCls(M.unrealizedCad)}">${fmt.signed(M.unrealizedCad)}</td><td colspan="6"></td></tr></tfoot>` : ""}</table>`;
 }
 
 const statusLbl = { working: "Working", triggered: "Triggered", pending: "Pending", filled: "Filled", cancelled: "Cancelled", rejected: "Rejected", expired: "Expired" };
@@ -330,17 +333,51 @@ function balancesHtml() {
     <div class="acct-box"><div class="ab-title">Account · ${S.type === "margin" ? "Margin" : "Cash"}</div>
       ${kv("Net liquidation", fmt.money(M.equity))}${kv("Long market value", fmt.money(M.longMv))}${kv("Short market value", fmt.money(-M.shortMv))}
       ${S.type === "margin" ? kv("Initial requirement", fmt.money(M.initReq)) + kv("Maintenance requirement", fmt.money(M.maintReq)) + kv("Excess liquidity", fmt.money(M.maintExcess), M.maintExcess < 0 ? "down" : "") + kv("Held for open orders", fmt.money(M.reserved)) + kv("Leverage", fmt.num(M.leverage, 2) + "×") : ""}
-      ${kv("Buying power", fmt.money(M.buyingPower))}${kv("Commissions & taxes paid", fmt.money(-M.feesCad))}${kv("Interest, borrow & FX fees", fmt.money(M.carryCad))}
+      ${kv("Buying power", fmt.money(M.buyingPower))}${kv("Dividends received (net)", fmt.money(M.dividendsCad), M.dividendsCad > 0 ? "up" : M.dividendsCad < 0 ? "down" : "")}${kv("Commissions & taxes paid", fmt.money(-M.feesCad))}${kv("Interest, borrow & FX fees", fmt.money(M.carryCad))}
       ${S.marginCall ? `<div class="msg err">Margin call since ${fmt.dateTime(S.marginCall.since)}: deposit or reduce positions by ${fmt.money(S.marginCall.deficit)}. Positions are sold automatically if equity falls below 80% of the requirement or the call lasts 24 hours.</div>` : ""}
     </div></div>`;
 }
 
 function activityHtml() {
-  const kinds = { deposit: "Deposit", commission: "Commission", interest: "Margin interest", borrow: "Borrow fee", convert: "Conversion", "convert-fee": "Conversion fee" };
+  const kinds = { deposit: "Deposit", commission: "Commission", interest: "Margin interest", borrow: "Borrow fee", convert: "Conversion", "convert-fee": "Conversion fee", dividend: "Dividend", withholding: "Withholding tax", "dividend-short": "Dividend on short" };
   const rows = app.engine.state.ledger.slice().reverse().slice(0, 500).map(l => `<tr><td class="mono">${fmt.dateTime(l.ts)}</td><td>${kinds[l.kind] || l.kind}</td><td>${l.ccy}</td>
     <td class="num ${pnCls(l.amount)}">${fmt.signed(l.amount)}</td><td class="dim">${esc(l.note || "")}</td></tr>`);
   return `<table class="grid">${th([["Time"], ["Type"], ["Ccy"], ["Amount", "num"], ["Description"]])}<tbody>${rows.join("") || empty(5, "No activity.")}</tbody></table>`;
 }
+function dividendsHtml() {
+  const S = app.engine.state, M = app.engine.metrics();
+  const today = new Date().toISOString().slice(0, 10);
+  const upcoming = [];
+  for (const p of Object.values(S.pos)) {
+    const inst = instrument(p.sym); if (inst?.type !== "stock") continue;
+    const info = dividendInfo(p.sym);
+    for (const ev of info?.events || []) if (ev.ex > today && !(S.divs || []).some(d => d.key === `${p.sym}|${ev.ex}`)) {
+      const wht = p.qty > 0 ? (app.settings.fees.whtPct?.[inst.market] ?? 0) : 0;
+      upcoming.push({ sym: p.sym, ex: ev.ex, pay: ev.pay, amount: ev.amount, qty: p.qty, ccy: inst.ccy, est: p.qty * ev.amount * (1 - wht / 100) });
+    }
+  }
+  upcoming.sort((a, b) => (a.ex < b.ex ? -1 : 1));
+  const rows = (S.divs || []).slice().sort((a, b) => (a.ex < b.ex ? 1 : -1)).map(d => {
+    const st = d.status === "pending" ? '<span class="st st-working">Pending</span>' : d.short ? '<span class="st st-rejected">Charged</span>' : '<span class="st st-filled">Paid</span>';
+    return `<tr data-sym="${esc(d.sym)}"><td class="mono">${d.ex}</td><td class="mono">${d.pay}</td><td class="sym"><b>${esc(d.sym)}</b></td>
+      <td class="num ${d.short ? "down" : ""}">${fmt.qty(d.qty)}</td><td class="num">${fmt.num(d.perShare, 2, 6)}</td><td class="num">${fmt.num(d.gross)}</td>
+      <td class="num">${d.wht ? fmt.num(-d.wht) + ` <span class="dim">${d.whtPct}%</span>` : ""}</td><td class="num ${pnCls(d.net)}">${fmt.signed(d.net)}</td><td>${d.ccy}</td>
+      <td class="num ${pnCls(d.net)}">${fmt.signed(d.net * (rateToCad(d.ccy) || 0))}</td><td>${st}</td>
+      <td>${typeof d.drip === "number" ? `+${d.drip} sh` : d.drip ? `<span class="dim">${esc(d.drip)}</span>` : ""}</td></tr>`;
+  });
+  const up = upcoming.map(u => `<tr data-sym="${esc(u.sym)}"><td class="mono">${u.ex}</td><td class="mono">${u.pay || "—"}</td><td class="sym"><b>${esc(u.sym)}</b></td>
+    <td class="num">${fmt.qty(u.qty)}</td><td class="num">${fmt.num(u.amount, 2, 6)}</td><td class="num">${fmt.num(Math.abs(u.qty) * u.amount)}</td><td></td>
+    <td class="num ${pnCls(u.est)}">≈ ${fmt.signed(u.est)}</td><td>${u.ccy}</td><td></td><td><span class="st">Upcoming</span></td><td></td></tr>`);
+  const head = th([["Ex-date"], ["Pay date"], ["Symbol"], ["Shares", "num"], ["Per share", "num"], ["Gross", "num"], ["Withholding", "num"], ["Net", "num"], ["Ccy"], ["Net CAD", "num"], ["Status"], ["Reinvested"]]);
+  const note = !keys.alpha ? `<tr class="empty"><td colspan="12">Add a free Alpha Vantage key in Settings → Market data to track dividends.</td></tr>` : "";
+  return `<table class="grid">${head}<tbody>${note}${up.join("")}${rows.join("") || (up.length || note ? "" : empty(12, "No dividends yet. You get a dividend if you hold a stock at the start of its ex-dividend date."))}</tbody>
+    ${rows.length ? `<tfoot><tr><td colspan="9">Received, net (CAD)</td><td class="num ${pnCls(M.dividendsCad)}">${fmt.signed(M.dividendsCad)}</td><td colspan="2"></td></tr></tfoot>` : ""}</table>`;
+}
+export function dividendsCsv() {
+  const head = "ex_date,pay_date,symbol,shares,per_share,gross,withholding_pct,withholding,net,currency,status,reinvested_shares";
+  return [head, ...(app.engine.state.divs || []).map(d => [d.ex, d.pay, d.sym, d.qty, d.perShare, d.gross, d.whtPct, d.wht, d.net, d.ccy, d.short && d.status === "paid" ? "charged" : d.status, typeof d.drip === "number" ? d.drip : ""].join(","))].join("\n") + "\n";
+}
+
 function alertsHtml() {
   const rows = app.engine.state.alerts.slice().reverse().map(a => {
     const inst = instrument(a.sym), d = priceDecimals(a.price, inst), q = getQuote(a.sym);
@@ -379,17 +416,19 @@ function mountBlotter() {
     if (act === "alert") openAlert(app.symbol);
     if (act === "del-alert") E.removeAlert(b.dataset.id);
     if (act === "export") exportCsv();
+    if (act === "export-divs") download(dividendsCsv(), "ledgertrading-dividends.csv");
   });
 }
 export function fillsCsv() {
   const head = "time,order,symbol,side,qty,price,currency,value,commission,tax,regulatory,fee_currency,realized,fx_rate_to_cad,value_cad";
   return [head, ...app.engine.state.fills.map(f => [new Date(f.ts).toISOString(), f.oid, f.sym, f.side, f.qty, f.price, f.ccy, (f.qty * f.price).toFixed(2), f.commission, f.tax, f.reg, f.feeCcy, f.realized, f.rate, f.valueCad].join(","))].join("\n") + "\n";
 }
-function exportCsv() {
-  const blob = new Blob([fillsCsv()], { type: "text/csv" });
-  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "ledgertrading-trades.csv"; a.click();
+function download(text, name) {
+  const blob = new Blob([text], { type: "text/csv" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
+const exportCsv = () => download(fillsCsv(), "ledgertrading-trades.csv");
 
 // ---------- status bar ----------
 export function renderStatus() {
@@ -402,6 +441,7 @@ export function renderStatus() {
     <span class="sb-item" title="${esc(f.coinbase.info)}"><i class="dot ${dot(f.coinbase.state)}"></i>Coinbase</span>
     <span class="sb-item" title="${esc(f.finnhub.info || (f.finnhub.state === "nokey" ? "Add a Finnhub key in Settings → Market data" : ""))}"><i class="dot ${dot(f.finnhub.state)}"></i>Finnhub</span>
     <span class="sb-item" title="${esc(f.twelve.info || "")}"><i class="dot ${dot(f.twelve.state)}"></i>Twelve Data <span class="dim">${f.twelve.state === "nokey" ? "" : c.twelve + "/" + c.twelveMax}</span></span>
+    <span class="sb-item" title="${esc(f.alpha.info || (f.alpha.state === "nokey" ? "Add an Alpha Vantage key in Settings → Market data for dividends" : "Dividend data"))}"><i class="dot ${dot(f.alpha.state)}"></i>Dividends <span class="dim">${f.alpha.state === "nokey" ? "" : alphaUsed() + "/25"}</span></span>
     <span class="sb-item" title="${esc(f.rates.info)}"><i class="dot ${dot(f.rates.state)}"></i>FX ref</span>
     <span class="sb-sep"></span>
     <span class="sb-item sync-${sync.status}" data-open="github">${esc(syncTxt)}</span>

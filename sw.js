@@ -1,7 +1,7 @@
 // LedgerTrading service worker: keeps the app shell available offline.
 // App files are fetched from the network first (so updates arrive straight away) and cached as a fallback.
 // Market data and GitHub requests are never cached.
-const CACHE = "ledgertrading-v1";
+const CACHE = "ledgertrading-v2";
 const SHELL = ["./", "index.html", "css/app.css", "manifest.webmanifest", "icons/icon-192.png", "icons/apple-touch-icon.png",
   "js/app.js", "js/core.js", "js/markets.js", "js/engine.js", "js/data.js", "js/github.js", "js/themes.js", "js/sound.js",
   "js/chart.js", "js/ctx.js", "js/kit.js", "js/ticket.js", "js/ui.js", "js/dialogs.js", "js/command.js"];

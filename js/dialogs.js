@@ -126,7 +126,7 @@ export function openWatchlistAdd(name = "", editing = false) {
 
 // ---------- keyboard shortcuts ----------
 export const SHORTCUTS = [
-  ["General", [["⌘K  or  /", "Command bar"], ["⌘,", "Settings"], ["⌘/", "This list"], ["Esc", "Close dialog / leave field"], ["⌘1 – ⌘6", "Positions · Orders · Trades · Balances · Activity · Alerts"]]],
+  ["General", [["⌘K  or  /", "Command bar"], ["⌘,", "Settings"], ["⌘/", "This list"], ["Esc", "Close dialog / leave field"], ["⌘1 – ⌘7", "Positions · Orders · Trades · Balances · Dividends · Activity · Alerts"]]],
   ["Trading", [["⌥B / ⌥S", "Buy / Sell side"], ["⌥M ⌥L ⌥T ⌥R", "Market · Limit · Stop · Trailing"], ["⌘↩", "Submit order"], ["⌥Q", "Jump to quantity"], ["⌥F", "Close position in current symbol"], ["⌥C", "Cancel all orders in current symbol"], ["↑ / ↓ in a field", "Step price or size (⇧ ×10)"]]],
   ["Market", [["↑ / ↓ on watchlist", "Move through symbols"], ["⌥W", "Add symbol to watchlist"], ["⌥1 – ⌥5", "Chart interval 1m · 5m · 15m · 1h · 1D"], ["⌥A", "New price alert"], ["⌥X", "Convert currency"]]],
 ];
@@ -204,6 +204,7 @@ function renderSection(el, s, close) {
         <option value="auto" ${S.autoConvert === "auto" ? "selected" : ""}>Convert from CAD automatically</option>
         <option value="ask" ${S.autoConvert === "ask" ? "selected" : ""}>Ask me first</option>
         <option value="never" ${S.autoConvert === "never" ? "selected" : ""}>Never convert (margin accounts borrow the currency)</option></select></label>
+      <label class="chk"><input type="checkbox" id="stDrip" ${S.drip ? "checked" : ""}> Reinvest dividends (buys whole shares with each payment, no commission)</label>
       <h4>Default order size</h4>
       <div class="f-row three"><label>Stocks (shares)<input id="dqS" inputmode="decimal" value="${S.defaultQty.stock}"></label>
       <label>Crypto (coins)<input id="dqC" inputmode="decimal" value="${S.defaultQty.crypto}"></label>
@@ -216,6 +217,7 @@ function renderSection(el, s, close) {
       <li>Margin: 50% initial and 30% maintenance for stocks above $5; crypto isn't marginable and can't be shorted. Positions are sold automatically if equity falls below 80% of maintenance or a margin call lasts 24 hours.</li></ul></div>`;
     el.querySelector("#stConfirm").onchange = e => { S.confirmOrders = e.target.checked; save(); };
     el.querySelector("#stConv").onchange = e => { S.autoConvert = e.target.value; save(); };
+    el.querySelector("#stDrip").onchange = e => { S.drip = e.target.checked; save(); };
     for (const [id, k] of [["#dqS", "stock"], ["#dqC", "crypto"], ["#dqF", "fx"]]) el.querySelector(id).onchange = e => { const v = parseFloat(e.target.value); if (v > 0) { S.defaultQty[k] = v; save(); } };
   }
   if (s === "data") {
@@ -228,6 +230,9 @@ function renderSection(el, s, close) {
         <label>Twelve Data API key <span class="dim">— charts for stocks and currencies, backup quotes</span>
           <input id="kTd" type="password" autocomplete="off" spellcheck="false" value="${esc(keys.twelve)}" placeholder="Paste key"></label>
         <div class="f-hint">Free key at twelvedata.com → Sign up. Limit: 8 requests a minute and 800 a day; the app spaces requests out to stay inside it.</div>
+        <label>Alpha Vantage API key <span class="dim">— dividends</span>
+          <input id="kAv" type="password" autocomplete="off" spellcheck="false" value="${esc(keys.alpha)}" placeholder="Paste key"></label>
+        <div class="f-hint">Free key at alphavantage.co → Get free API key. Limit: 25 requests a day; each stock you hold or recently traded is checked every three days.</div>
         <div><button class="btn primary" id="kSave">Save keys</button></div>
         <h4>Coverage on free plans</h4>
         <table class="grid compact"><thead><tr><th>Market</th><th>Live price</th><th>Chart</th><th>Notes</th></tr></thead><tbody>
@@ -235,8 +240,9 @@ function renderSection(el, s, close) {
           <tr><td>US stocks</td><td>Finnhub (live trades)</td><td>Twelve Data</td><td>Bid/ask estimated from the last trade</td></tr>
           <tr><td>TSX · LSE · Xetra · Euronext</td><td>Finnhub or Twelve Data</td><td>Twelve Data if your plan includes it</td><td>Delayed about 15 minutes; some free plans don't include these exchanges</td></tr>
           <tr><td>Currency pairs</td><td>Finnhub (OANDA)</td><td>Twelve Data</td><td>ECB daily rate is used only to value balances until a live rate arrives</td></tr>
+          <tr><td>Dividends</td><td colspan="2">Alpha Vantage</td><td>Best coverage for US stocks; other exchanges where available</td></tr>
         </tbody></table></div>`;
-    el.querySelector("#kSave").onclick = () => { keys.set("finnhub", el.querySelector("#kFh").value); keys.set("twelve", el.querySelector("#kTd").value); toast("Market data keys saved", { kind: "ok" }); app.refreshPriorities(); };
+    el.querySelector("#kSave").onclick = () => { keys.set("finnhub", el.querySelector("#kFh").value); keys.set("twelve", el.querySelector("#kTd").value); keys.set("alpha", el.querySelector("#kAv").value); toast("Market data keys saved", { kind: "ok" }); app.refreshPriorities(); };
   }
   if (s === "github") renderGithub(el);
   if (s === "fees") {
@@ -259,11 +265,15 @@ function renderSection(el, s, close) {
         <label>FINRA TAF per share sold${num("f_finraTafPerShare", F.finraTafPerShare, "0.000001")}</label>
         <label>FINRA TAF maximum ($)${num("f_finraTafMax", F.finraTafMax)}</label>
       </div>
+      <h4>Dividend withholding tax</h4>
+      <p class="f-hint">Tax taken at source from dividends before they reach you, at the rates a Canadian resident pays. Short positions are charged the full dividend.</p>
+      <div class="f-row three">${STOCK_MARKETS.map(m => `<label>${MARKETS[m].short} (%)${num("fw_" + m, F.whtPct?.[m] ?? 0, "0.001")}</label>`).join("")}</div>
       <label>Borrow fee overrides <span class="dim">— one per line, e.g. GME 25</span><textarea id="f_bo" rows="3">${Object.entries(F.borrowOverrides || {}).map(([k, v]) => `${k} ${v}`).join("\n")}</textarea></label>
       <div><button class="btn" id="fReset">Restore defaults</button></div></div>`;
     el.addEventListener("change", e => {
       const id = e.target.id;
       if (id.startsWith("fs_")) { const [, m, k] = id.split("_"); F.stock[m][k] = parseFloat(e.target.value) || 0; }
+      else if (id.startsWith("fw_")) { F.whtPct = { ...(F.whtPct || {}), [id.slice(3)]: parseFloat(e.target.value) || 0 }; }
       else if (id === "f_bo") { F.borrowOverrides = Object.fromEntries(e.target.value.split("\n").map(l => l.trim().split(/\s+/)).filter(p => p.length === 2 && +p[1] >= 0).map(([k, v]) => [instrument(k)?.sym || k.toUpperCase(), +v])); }
       else if (id.startsWith("f_")) F[id.slice(2)] = parseFloat(e.target.value) || 0;
       save();
@@ -292,10 +302,10 @@ function renderSection(el, s, close) {
   if (s === "about") {
     el.innerHTML = `<h3>LedgerTrading ${VERSION}</h3>
       <p>A paper trading terminal: real market prices, pretend money. Nothing here places real trades.</p>
-      <ul class="f-list"><li>Your account is stored on this iPad and, when linked, as readable files in your GitHub repository: <code>account.json</code>, <code>settings.json</code>, <code>fills.csv</code> and a <code>README.md</code> summary.</li>
+      <ul class="f-list"><li>Your account is stored on this iPad and, when linked, as readable files in your GitHub repository: <code>account.json</code>, <code>settings.json</code>, <code>fills.csv</code>, <code>dividends.csv</code> and a <code>README.md</code> summary.</li>
       <li>Market data keys and your GitHub access key stay on this device.</li>
       <li>Holidays and trading hours are built in for 2026–2027.</li>
-      <li>Not included: options, dividends and corporate actions, partial fills and order book depth.</li></ul>
+      <li>Not included: options, stock splits and other corporate actions, partial fills and order book depth.</li></ul>
       <div class="form"><div class="f-row two"><button class="btn" id="abExport">Download account backup</button><button class="btn" id="abImport">Restore from backup…</button></div></div>`;
     el.querySelector("#abExport").onclick = () => {
       const blob = new Blob([JSON.stringify({ account: E.state, settings: S }, null, 2)], { type: "application/json" });
@@ -391,6 +401,7 @@ export function openOnboarding() {
           `<div class="ob-step"><h3>Market data</h3><p class="f-hint">Crypto works straight away. For stocks and currency pairs, add free keys (you can do this later in Settings → Market data). Keys stay on this iPad.</p>
             <div class="form"><label>Finnhub API key <span class="dim">— finnhub.io</span><input id="obFh" type="password" autocomplete="off" value="${esc(keys.finnhub)}"></label>
             <label>Twelve Data API key <span class="dim">— twelvedata.com</span><input id="obTd" type="password" autocomplete="off" value="${esc(keys.twelve)}"></label>
+            <label>Alpha Vantage API key <span class="dim">— alphavantage.co, for dividends</span><input id="obAv" type="password" autocomplete="off" value="${esc(keys.alpha)}"></label>
             <p class="f-hint">Prices for Toronto, London and European exchanges are delayed about 15 minutes on free plans and are marked “Delayed”.</p></div></div>`,
           `<div class="ob-step"><h3>Save to GitHub</h3><p class="f-hint">Link a repository to keep your account as files on GitHub. You can skip this and link later in Settings → GitHub.</p><div id="obGh"></div></div>`,
         ][step] + `<div class="modal-actions">${step ? '<button class="btn" data-back>Back</button>' : ""}<span class="grow"></span>
@@ -406,7 +417,7 @@ export function openOnboarding() {
         g("[data-skip]")?.addEventListener("click", () => finish());
         g("[data-next]").onclick = () => {
           if (step === 0) { if (!(cash >= 100)) { toast("Starting cash must be at least C$100", { kind: "err" }); return; } }
-          if (step === 1) { keys.set("finnhub", g("#obFh").value); keys.set("twelve", g("#obTd").value); }
+          if (step === 1) { keys.set("finnhub", g("#obFh").value); keys.set("twelve", g("#obTd").value); keys.set("alpha", g("#obAv").value); }
           if (step < 2) { step++; draw(); } else finish();
         };
       };

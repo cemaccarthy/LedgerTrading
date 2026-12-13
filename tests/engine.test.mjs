@@ -7,8 +7,10 @@ let T = Date.UTC(2026, 11, 14, 15, 0); // Mon 14 Dec 2026, 10:00 New York
 const quotes = {};
 const rates = { USD: 1.38, EUR: 1.5, GBP: 1.75, CAD: 1 };
 const q = (sym, last, spread = 0.02) => { quotes[sym] = { last, bid: last - spread / 2, ask: last + spread / 2, ts: T, recv: T }; };
+const divs = {};
+let drip = false;
 const mk = (opts = {}) => {
-  const e = createEngine({ getQuote: s => quotes[s], rateToCad: c => rates[c], now: () => T, fees: () => DEFAULT_FEES, prefs: () => ({ autoConvert: "auto" }) });
+  const e = createEngine({ getQuote: s => quotes[s], rateToCad: c => rates[c], now: () => T, fees: () => DEFAULT_FEES, prefs: () => ({ autoConvert: "auto", drip }), getDividends: s => divs[s] });
   e.reset({ cash: 100000, type: "margin", ...opts });
   return e;
 };
@@ -126,6 +128,41 @@ test("interest and borrow accrue daily", () => {
   T += 2 * 86400000; e.tick();
   const borrow = e.state.ledger.filter(l => l.kind === "borrow");
   assert.equal(borrow.length, 2);
+});
+
+test("dividends: eligibility, withholding, payment, shorts, no double pay", () => {
+  T = Date.UTC(2026, 11, 14, 15, 0);
+  const e = mk(); q("KO", 70); q("ENB.TO", 60);
+  e.place({ sym: "KO", side: "buy", qty: 100, type: "mkt" });
+  e.place({ sym: "ENB.TO", side: "sell", qty: 50, type: "mkt" }); // short
+  divs.KO = [{ ex: "2026-12-16", pay: "2026-12-18", amount: 0.51 }, { ex: "2026-12-01", pay: "2026-12-10", amount: 0.51 }];
+  divs["ENB.TO"] = [{ ex: "2026-12-16", pay: "2026-12-16", amount: 0.9425 }];
+  // buying ON the ex-date doesn't qualify
+  T = Date.UTC(2026, 11, 16, 15, 0);
+  e.place({ sym: "KO", side: "buy", qty: 10, type: "mkt" });
+  e.dividends();
+  const ko = e.state.divs.find(d => d.sym === "KO");
+  assert.equal(e.state.divs.filter(d => d.sym === "KO").length, 1, "dividend before account opened is ignored");
+  assert.equal(ko.qty, 100); assert.equal(ko.status, "pending");
+  assert.equal(ko.gross, 51); assert.equal(ko.wht, 7.65); assert.equal(ko.net, 43.35);
+  const enb = e.state.divs.find(d => d.sym === "ENB.TO");
+  assert.equal(enb.status, "paid"); assert.equal(enb.net, -47.13);
+  const usd = e.state.cash.USD || 0;
+  T = Date.UTC(2026, 11, 18, 15, 0); e.dividends(); e.dividends();
+  assert.equal(ko.status, "paid");
+  assert.ok(Math.abs((e.state.cash.USD || 0) - usd - 43.35) < 1e-6);
+  assert.equal(e.state.divs.length, 2);
+});
+
+test("dividend reinvestment buys whole shares commission-free", () => {
+  T = Date.UTC(2026, 11, 14, 15, 0); drip = true;
+  const e = mk(); q("T.TO", 20);
+  e.place({ sym: "T.TO", side: "buy", qty: 1000, type: "mkt" });
+  divs["T.TO"] = [{ ex: "2026-12-15", pay: "2026-12-15", amount: 0.4 }];
+  T = Date.UTC(2026, 11, 15, 15, 0); e.dividends();
+  assert.equal(e.state.pos["T.TO"].qty, 1019); // 400 CAD / 20.01 ask = 19 shares
+  assert.equal(e.state.fills.at(-1).type, "drip");
+  drip = false;
 });
 
 await (async () => {

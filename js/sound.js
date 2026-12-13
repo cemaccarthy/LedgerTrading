@@ -8,6 +8,7 @@ export const SOUND_EVENTS = {
   cancel: "Order cancelled or expired",
   reject: "Order rejected",
   alert: "Price alert",
+  dividend: "Dividend paid",
   margin: "Margin call",
   ui: "Interface clicks",
 };
@@ -69,6 +70,7 @@ const DESIGNS = {
   cancel(t) { partial(t, 784, 0.09, 0.07, "triangle"); partial(t + 0.07, 587.3, 0.14, 0.06, "triangle"); },
   reject(t) { muted(t, 196, 0.12, 0.22); muted(t + 0.14, 185, 0.16, 0.2); },
   alert(t) { bell(t, 987.8, 0.35, 0.12); bell(t + 0.12, 1318.5, 0.35, 0.12); bell(t + 0.24, 1760, 0.6, 0.12); },
+  dividend(t) { bell(t, 659.3, 0.5, 0.11); bell(t + 0.11, 987.8, 0.7, 0.1); },
   margin(t) { for (let i = 0; i < 3; i++) { partial(t + i * 0.32, 740, 0.14, 0.12, "triangle"); partial(t + i * 0.32 + 0.15, 554.4, 0.14, 0.12, "triangle"); } },
   ui(t) { click(t, 0.035, 4200); },
 };

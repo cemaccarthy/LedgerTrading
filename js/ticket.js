@@ -1,7 +1,7 @@
 // LedgerTrading — quote panel and order ticket.
 import { $, esc, fmt, isNum, priceDecimals, throttle, CCY_SIGN } from "./core.js";
 import { instrument, MARKETS, session } from "./markets.js";
-import { getQuote, rateToCad } from "./data.js";
+import { getQuote, rateToCad, dividendInfo } from "./data.js";
 import { ORDER_TYPES } from "./engine.js";
 import { app } from "./ctx.js";
 import { confirmBox, toast } from "./kit.js";
@@ -272,10 +272,20 @@ export function renderQuote() {
     <div class="qb-grid">
       <div><span>Open</span><b>${fmt.price(q?.open, d)}</b></div><div><span>High</span><b>${fmt.price(q?.high, d)}</b></div>
       <div><span>Low</span><b>${fmt.price(q?.low, d)}</b></div><div><span>${inst.type === "crypto" ? "24h open" : "Prev close"}</span><b>${fmt.price(q?.prevClose, d)}</b></div>
-      <div><span>Volume</span><b>${fmt.compact(q?.volume)}</b></div><div><span>Source</span><b class="dim" title="${q?.ts ? fmt.dateTime(q.ts) : ""}">${q ? esc(q.source || "") + (age != null && age > 90 ? ` · ${age > 3600 ? Math.round(age / 3600) + "h" : Math.round(age / 60) + "m"}` : "") : "waiting"}</b></div>
+      <div><span>Volume</span><b>${fmt.compact(q?.volume)}</b></div>${divCell(inst)}<div><span>Source</span><b class="dim" title="${q?.ts ? fmt.dateTime(q.ts) : ""}">${q ? esc(q.source || "") + (age != null && age > 90 ? ` · ${age > 3600 ? Math.round(age / 3600) + "h" : Math.round(age / 60) + "m"}` : "") : "waiting"}</b></div>
     </div>
     ${pos ? `<div class="qb-pos"><span>Position</span><b class="${pos.qty > 0 ? "up" : "down"}">${fmt.qty(pos.qty)}</b><span>@ ${fmt.price(pos.avg, d)}</span>
       <span class="${q && (q.last - pos.avg) * pos.qty >= 0 ? "up" : "down"}">${q ? fmt.signed((q.last - pos.avg) * pos.qty) + " " + inst.ccy : ""}</span></div>` : ""}`;
+}
+function divCell(inst) {
+  if (inst.type !== "stock") return "";
+  const ev = dividendInfo(inst.sym)?.events;
+  if (!ev) return "";
+  const today = new Date().toISOString().slice(0, 10);
+  const next = ev.filter(e => e.ex > today).sort((a, b) => (a.ex < b.ex ? -1 : 1))[0];
+  const e = next || ev[0];
+  if (!e) return `<div><span>Dividend</span><b class="dim">none</b></div>`;
+  return `<div title="${next ? "Next" : "Last"} ex-dividend date ${e.ex}${e.pay ? ", paid " + e.pay : ""}"><span>${next ? "Next div" : "Last div"}</span><b>${fmt.num(e.amount, 2, 4)} · ${e.ex.slice(5)}</b></div>`;
 }
 export { sync as syncTicket };
 export const ccySign = c => CCY_SIGN[c] || c;

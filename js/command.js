@@ -183,7 +183,7 @@ function globalKeys(e) {
   if (mod && e.key === "Enter") { e.preventDefault(); submit(); return; }
   if (mod && e.key === ",") { e.preventDefault(); openSettings(); return; }
   if (mod && (e.key === "/" || k === "Slash")) { e.preventDefault(); openHelp(); return; }
-  if (mod && !e.shiftKey && /^Digit[1-6]$/.test(k)) { e.preventDefault(); setTab(TABS[+k.slice(5) - 1][0]); return; }
+  if (mod && !e.shiftKey && /^Digit[1-7]$/.test(k)) { e.preventDefault(); setTab(TABS[+k.slice(5) - 1][0]); return; }
   if (e.key === "Escape" && inField) { e.target.blur(); return; }
   if (e.altKey && !mod) {
     const map = {

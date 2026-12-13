@@ -8,6 +8,7 @@ A professional paper trading terminal for iPad: real market prices, pretend mone
 - Market, limit, stop, stop-limit and trailing-stop orders; take-profit and stop-loss brackets; one-cancels-the-other; day and good-till-cancelled; US pre-market and after-hours
 - Margin accounts with buying power, margin interest, short selling with borrow fees, margin calls and forced liquidation; or a cash account
 - Realistic fees: per-trade commissions, currency conversion fees, UK stamp duty, French transaction tax, US regulatory fees on sales, crypto trading fees
+- Dividends: paid on the payment date if you held the stock going into the ex-dividend date, minus foreign withholding tax; charged on short positions; optional reinvestment
 - 14 themes (8 dark, 6 light), synthesised trading-desk sounds, a command bar, and keyboard shortcuts for nearly everything
 - Your account is saved as readable files in a GitHub repository you own
 
@@ -32,6 +33,7 @@ The app asks for:
 2. **Market data keys** (optional, free; you can add them later in **Settings → Market data**):
    - **Finnhub** (finnhub.io): live US stock trades and currency pairs, plus quotes for other exchanges.
    - **Twelve Data** (twelvedata.com): charts for stocks and currencies, and backup quotes.
+   - **Alpha Vantage** (alphavantage.co): dividends.
    Crypto works without any key. Keys stay on the iPad and are never written to GitHub.
 3. **GitHub**: link your data repository (see below), or skip and link later.
 
@@ -53,6 +55,7 @@ Every change becomes one commit containing:
 | `account.json` | The whole account: cash by currency, positions, orders, trades, activity, alerts |
 | `settings.json` | Theme, sounds, fees, watchlists and preferences (no keys) |
 | `fills.csv` | Every trade, ready for a spreadsheet |
+| `dividends.csv` | Every dividend: dates, amounts, withholding, net |
 | `README.md` | A summary of the account and positions |
 
 The app keeps a working copy on the iPad, so it opens instantly and keeps saving offline; it syncs when you're back online. If the repository was changed from somewhere else, the app asks which copy to keep.
@@ -65,6 +68,7 @@ The app keeps a working copy on the iPad, so it opens instantly and keeps saving
 | US stocks | Finnhub (live trades) | Twelve Data |
 | TSX, LSE, Xetra, Euronext | Finnhub or Twelve Data, **delayed about 15 minutes** and marked “Delayed” | Twelve Data, if your plan includes the exchange |
 | Currency pairs | Finnhub (OANDA) | Twelve Data |
+| Dividends | Alpha Vantage | — |
 
 - Free plans don't include bid and ask for stocks or currencies, so the spread is estimated from the last trade price and marked “est.”. Crypto uses Coinbase's real best bid and ask.
 - Twelve Data's free plan allows 8 requests a minute and 800 a day. The app gives priority to the symbol on screen and to symbols with orders or positions, and shows the day's usage in the status bar.
@@ -80,6 +84,16 @@ The app keeps a working copy on the iPad, so it opens instantly and keeps saving
 - **When the app reopens**, orders that would have triggered while it was closed are filled from price history at the price they would have received, and marked “Catch-up”.
 - Margin: 50% initial and 30% maintenance on stocks above $5. Stocks under $5 and crypto aren't marginable, and crypto can't be shorted. Negative cash balances pay margin interest daily. If equity falls below the maintenance requirement you get a margin call; positions are sold automatically if equity drops below 80% of the requirement or the call lasts 24 hours.
 
+## Dividends
+
+- You get a dividend if you held the stock at the start of its **ex-dividend date** (that is, you owned it at the previous close). Buying on the ex-date doesn't qualify; selling on the ex-date still does.
+- On the ex-date it appears as **Pending** in the Dividends tab; on the **payment date** the cash arrives in the stock's currency.
+- **Withholding tax** is taken at the rate a Canadian resident pays at source: US 15%, Canada 0%, UK 0%, Netherlands 15%, Germany 26.375%, France 25%. Change them in **Settings → Fees**.
+- **Short positions** are charged the full dividend on the payment date.
+- **Reinvestment** (off by default, **Settings → Trading**) buys whole shares with each net payment at the ask, with no commission. Any remainder stays as cash.
+- Dividend data comes from Alpha Vantage (25 requests a day). Each stock you hold, or traded in the last 90 days, is checked every three days. Coverage is best for US stocks. London amounts are assumed to be in pence, like London prices.
+- If the app was closed over an ex-date, the dividend is still recorded the next time it opens, based on what you held at the time.
+
 ## Default fees
 
 All of these can be changed in **Settings → Fees**.
@@ -92,6 +106,7 @@ All of these can be changed in **Settings → Fees**.
 | Currency conversion | 1.5% |
 | Margin interest | 9% a year on negative balances |
 | Short borrow fee | 0.5% a year (overrides per symbol) |
+| Dividend withholding | US 15%, TSX 0%, LSE 0%, Xetra 26.375%, Paris 25%, Amsterdam 15% |
 | UK stamp duty | 0.5% on LSE share purchases (ETFs exempt) |
 | French transaction tax | 0.4% on Paris share purchases (ETFs exempt) |
 | US regulatory fees on sales | FINRA TAF 0.000166/share (max $8.30); SEC fee rate is configurable |
@@ -109,7 +124,7 @@ Press **⌘/** in the app for the full list.
 | **⌥F** | Close position · **⌥C** cancel orders in this symbol |
 | **⌥W** | Add to watchlist · **⌥A** price alert · **⌥X** convert currency |
 | **⌥1–⌥5** | Chart interval |
-| **⌘1–⌘6** | Positions, Orders, Trades, Balances, Activity, Alerts |
+| **⌘1–⌘7** | Positions, Orders, Trades, Balances, Dividends, Activity, Alerts |
 | **↑ ↓** | Move through the watchlist; step prices and sizes in fields (⇧ for ×10) |
 
 Command bar examples:
@@ -129,7 +144,7 @@ THEME paper                  switch theme
 
 ## Not included
 
-Options, dividends and other corporate actions, partial fills, and order book depth.
+Options, stock splits and other corporate actions, partial fills, and order book depth.
 
 ## Development
 
@@ -142,7 +157,7 @@ node tests/engine.test.mjs      # order engine tests
 
 | File | Purpose |
 |---|---|
-| `js/engine.js` | Account, orders, fills, fees, margin, interest, catch-up |
+| `js/engine.js` | Account, orders, fills, fees, margin, interest, dividends, catch-up |
 | `js/markets.js` | Exchanges, sessions, holidays, symbols |
 | `js/data.js` | Market data feeds, request budgets, price history, exchange rates |
 | `js/github.js` | Saving to the data repository |
